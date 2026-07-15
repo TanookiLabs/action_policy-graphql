@@ -17,11 +17,26 @@ shared_context "common:graphql" do
   let(:edges) { data.fetch("edges").map { |node| node.fetch("node") } }
   let(:page_info) { data.fetch("pageInfo") }
 
+  # GRAPHQL_EXECUTION=next runs every query through the breadth-first
+  # Execution::Next engine (graphql-ruby >= 2.6); otherwise the legacy
+  # interpreter runs. CI exercises both.
   subject(:result) do
-    schema.execute(
-      query,
-      context: context,
-      variables: variables
-    )
+    if ENV["GRAPHQL_EXECUTION"] == "next"
+      unless ActionPolicy::GraphQL.next_execution_supported?
+        raise "GRAPHQL_EXECUTION=next requires graphql-ruby >= 2.6 (got #{::GraphQL::VERSION})"
+      end
+
+      schema.execute_next(
+        query,
+        context: context,
+        variables: variables
+      )
+    else
+      schema.execute(
+        query,
+        context: context,
+        variables: variables
+      )
+    end
   end
 end

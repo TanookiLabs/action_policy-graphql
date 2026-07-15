@@ -280,6 +280,8 @@ module Mutations
 end
 
 class Schema < GraphQL::Schema
+  use GraphQL::Execution::Next if ActionPolicy::GraphQL.next_execution_supported?
+
   class << self
     attr_accessor :posts, :post
   end
