@@ -1,0 +1,7 @@
+source "https://rubygems.org"
+
+# Last graphql-ruby line without Execution::Next — proves the gem's
+# version gating (no resolve_each:/resolve_batch: keywords are passed).
+gem "graphql", "~> 2.5.0"
+
+gemspec path: "../.."

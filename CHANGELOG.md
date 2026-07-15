@@ -2,6 +2,10 @@
 
 ## master (unreleased)
 
+- Support graphql-ruby's `Execution::Next` engine (graphql-ruby >= 2.6) alongside the legacy interpreter. ([@bolandrm][])
+
+  Fields declare resolvers for both engines simultaneously, so per-query engine toggling works during migrations. See the README's "Execution::Next support" section for two behavioral notes on batch error handling.
+
 ## 0.6.0 (2024-07-08)
 
 - Fix compatibility with Action Policy 0.7.0. ([@palkan][])
@@ -91,3 +95,4 @@ Action Policy helpers there.
 [@sponomarev]: https://github.com/sponomarev
 [@bibendi]: https://github.com/bibendi
 [@rzaharenkov]: https://github.com/rzaharenkov
+[@bolandrm]: https://github.com/bolandrm

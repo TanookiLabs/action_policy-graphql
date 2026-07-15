@@ -213,6 +213,29 @@ class ProfileType < ::Common::Graphql::Type
 end
 ```
 
+## Execution::Next support
+
+All of the gem's features work on both graphql-ruby execution engines: the
+legacy interpreter and the breadth-first `GraphQL::Execution::Next` engine
+(graphql-ruby >= 2.6). No configuration is needed — fields carry resolvers
+for both engines simultaneously, so schemas that toggle engines per query
+(e.g. during a gradual `execute_next` rollout) are fully supported. On older
+graphql-ruby versions no Next-specific configuration is emitted.
+
+Two behavioral notes when a query runs on Execution::Next:
+
+- **`authorize_field:` / `authorize:` in raise mode:** authorization errors
+  are routed through your schema's `rescue_from` handlers. With a matching
+  handler, the error is isolated to the failing element of the batch; with
+  no handler, `ActionPolicy::Unauthorized` is re-raised and fails the whole
+  batch (the legacy engine fails only the one field).
+- **`authorize_field:` with `raise: false`:** the engine resolves fields for
+  a whole batch at once, so unauthorized elements are resolved and then
+  discarded (`nil`), whereas the legacy engine skips resolving them. Avoid
+  side effects in resolvers guarded by `authorize_field:`.
+
+To run the test suite against both engines locally: `bundle exec rake spec_all`.
+
 ## Contributing
 
 Bug reports and pull requests are welcome on GitHub at https://github.com/palkan/action_policy-graphql.
