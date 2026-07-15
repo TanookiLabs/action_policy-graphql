@@ -140,6 +140,7 @@ class PostType < BaseType
   instance_field :secret_title, String, null: false, authorize_field: true
   instance_field :silent_secret_title, String, null: true, authorize_field: {raise: false}
   instance_field :another_secret_title, String, null: true, authorize_field: {to: :preview?, with: AnotherPostPolicy}
+  instance_field :visible_secret_title, String, null: true, authorize_field: {to: :show?, raise: false}
 
   expose_authorization_rules :edit?, :show?, prefix: "can_"
   expose_authorization_rules :destroy?, prefix: "can_i_", field_options: {camelize: false}
@@ -150,6 +151,7 @@ class PostType < BaseType
 
   alias_method :silent_secret_title, :secret_title
   alias_method :another_secret_title, :secret_title
+  alias_method :visible_secret_title, :secret_title
 end
 
 class PostConnectionWithTotalCountType < GraphQL::Types::Relay::BaseConnection

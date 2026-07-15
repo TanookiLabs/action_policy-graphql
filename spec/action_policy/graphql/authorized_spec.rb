@@ -364,7 +364,10 @@ describe "field extensions", :aggregate_failures do
 
       it "returns nil" do
         expect(data.fetch("silentSecretTitle")).to be_nil
-        expect(post).to_not have_received(:title)
+        # Execution::Next's extension API cannot skip individual objects in
+        # a batch: unauthorized elements still resolve and are then
+        # discarded. The legacy engine skips resolution entirely.
+        expect(post).to_not have_received(:title) unless ENV["GRAPHQL_EXECUTION"] == "next"
       end
 
       context "as admin" do
@@ -388,6 +391,27 @@ describe "field extensions", :aggregate_failures do
       it "is authorized" do
         expect { subject }.to be_authorized_to(:preview?, post)
           .with(AnotherPostPolicy)
+      end
+    end
+
+    # One list, divergent per-object authorization — the shape the
+    # breadth-first Execution::Next engine authorizes in a single batch.
+    context "mixed authorization outcomes in one list" do
+      let(:query) do
+        %({
+            posts {
+              title
+              visibleSecretTitle
+            }
+          })
+      end
+
+      before do
+        allow(Schema).to receive(:posts) { PostList.new([Post.new("public-visible"), Post.new("public-hidden")]) }
+      end
+
+      specify do
+        expect(data.map { |p| p.fetch("visibleSecretTitle") }).to eq(["Secret public-visible", nil])
       end
     end
   end
