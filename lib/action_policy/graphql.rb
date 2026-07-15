@@ -3,8 +3,6 @@
 require "graphql"
 require "action_policy"
 
-require "action_policy/graphql/behaviour"
-
 module ActionPolicy
   module GraphQL
     class << self
@@ -49,6 +47,19 @@ module ActionPolicy
 
         @preauthorize_mutation_raise_exception
       end
+
+      # Whether the loaded graphql-ruby supports the breadth-first
+      # Execution::Next engine and its `resolve_each:`/`resolve_batch:`
+      # field keywords (added in graphql-ruby 2.6). Probes the field's Next
+      # machinery (`#execution_mode`) rather than introspecting
+      # `#initialize` keywords: this gem prepends AuthorizedField into the
+      # host's field class, whose `(*args, **kwargs)` signature would blind
+      # a parameter check.
+      def next_execution_supported?
+        return @next_execution_supported if defined?(@next_execution_supported)
+
+        @next_execution_supported = ::GraphQL::Schema::Field.method_defined?(:execution_mode)
+      end
     end
 
     self.default_authorize_rule = :show?
@@ -60,3 +71,7 @@ module ActionPolicy
     self.default_authorization_field_prefix = "can_"
   end
 end
+
+# Required after the module above so type/field definitions can consult
+# ActionPolicy::GraphQL.next_execution_supported? at load time.
+require "action_policy/graphql/behaviour"

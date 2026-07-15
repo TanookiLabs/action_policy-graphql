@@ -12,6 +12,12 @@ module ActionPolicy
     #     # or with options
     #     field :comments, null: false, authorized: { type: :relation, with: MyPostPolicy }
     #   end
+    #
+    # Extensions are bimodal: the legacy interpreter calls them per object
+    # with `object:`/`value:` (where `object` is the type instance), while
+    # Execution::Next (graphql-ruby >= 2.6) calls them once per batch with
+    # `objects:`/`values:` arrays of raw underlying objects. Each hook
+    # dispatches on which keyword arrived.
     module AuthorizedField
       class Extension < ::GraphQL::Schema::FieldExtension
         def initialize(field:, options:)
@@ -22,6 +28,28 @@ module ActionPolicy
           value = options.fetch(key, &default)
           options.delete key
           value
+        end
+
+        private
+
+        # Execution::Next passes raw objects to extensions (no type
+        # instances exist); wrap one so ActionPolicy behaviour helpers
+        # (current_user, memoization, namespaces) work exactly as they do
+        # on the legacy engine. `new` is protected on Schema::Object, hence
+        # the send; `authorized_new` would re-run authorized? hooks.
+        def type_instance(object, context)
+          field.owner.send(:new, object, context)
+        end
+
+        # Route a rescued Unauthorized through the host schema's
+        # `rescue_from` chain: with a handler the element resolves to the
+        # handler's outcome (usually a field error); without one it
+        # re-raises, matching the legacy engine's bubbling behavior (at
+        # batch granularity under Execution::Next).
+        def handle_unauthorized(error, context)
+          context.query.handle_or_reraise(error)
+        rescue ::GraphQL::ExecutionError => exec_err
+          exec_err
         end
       end
 
@@ -49,14 +77,32 @@ module ActionPolicy
           @raise = extract_option(:raise) { ::ActionPolicy::GraphQL.authorize_raise_exception }
         end
 
-        def after_resolve(value:, context:, object:, **_rest)
-          return value if value.nil?
+        def after_resolve(context:, object: nil, value: nil, objects: nil, values: nil, **_rest)
+          unless values
+            return value if value.nil?
 
+            return authorize_value(value, object, context)
+          end
+
+          values.each_with_index.map do |val, i|
+            next val if val.nil?
+
+            authorize_value(val, type_instance(objects[i], context), context)
+          end
+        end
+
+        private
+
+        def authorize_value(val, behaviour, context)
           if @raise
-            object.authorize! value, to: @to, **options
-            value
+            begin
+              behaviour.authorize! val, to: @to, **options
+              val
+            rescue ::ActionPolicy::Unauthorized => err
+              handle_unauthorized(err, context)
+            end
           else
-            object.allowed_to?(@to, value, **options) ? value : nil
+            behaviour.allowed_to?(@to, val, **options) ? val : nil
           end
         end
       end
@@ -85,8 +131,26 @@ module ActionPolicy
           end
         end
 
-        def resolve(context:, object:, arguments:, **_rest)
-          if @raise
+        def resolve(context:, arguments:, object: nil, objects: nil, **_rest)
+          if objects
+            # The rule is viewer-level (it authorizes the field name, not a
+            # record), so one check covers the whole batch.
+            instance = type_instance(objects.first, context)
+            if @raise
+              begin
+                instance.authorize! field.name, to: @to, **options
+              rescue ::ActionPolicy::Unauthorized => err
+                return Array.new(objects.size, handle_unauthorized(err, context))
+              end
+              yield objects, arguments, nil
+            elsif instance.allowed_to?(@to, field.name, **options)
+              yield objects, arguments, nil
+            else
+              # Not yielding skips resolution; the extension's return value
+              # becomes the batch result.
+              Array.new(objects.size)
+            end
+          elsif @raise
             object.authorize! field.name, to: @to, **options
             yield object, arguments
           elsif object.allowed_to?(@to, field.name, **options)
@@ -101,12 +165,42 @@ module ActionPolicy
           @raise = extract_option(:raise) { ::ActionPolicy::GraphQL.authorize_raise_exception }
         end
 
-        def resolve(context:, object:, arguments:, **_rest)
-          if @raise
+        def resolve(context:, arguments:, object: nil, objects: nil, **_rest)
+          if objects
+            # Authorize before resolution (as the legacy engine does), but
+            # keep per-element isolation: failures ride the extension memo
+            # and replace their element's value in after_resolve. Skipping
+            # individual objects is not expressible in Next's extension
+            # API, so unauthorized elements still resolve and are then
+            # discarded.
+            failures = {}
+            objects.each_with_index do |obj, i|
+              instance = type_instance(obj, context)
+              if @raise
+                begin
+                  instance.authorize! obj, to: @to, **options
+                rescue ::ActionPolicy::Unauthorized => err
+                  failures[i] = handle_unauthorized(err, context)
+                end
+              elsif !instance.allowed_to?(@to, obj, **options)
+                failures[i] = nil
+              end
+            end
+            yield objects, arguments, failures
+          elsif @raise
             object.authorize! object.object, to: @to, **options
             yield object, arguments
           elsif object.allowed_to?(@to, object.object, **options)
             yield object, arguments
+          end
+        end
+
+        def after_resolve(value: nil, values: nil, memo: nil, **_rest)
+          return value unless values
+          return values unless memo.is_a?(Hash) && !memo.empty?
+
+          values.each_with_index.map do |val, i|
+            memo.key?(i) ? memo[i] : val
           end
         end
 
@@ -118,11 +212,24 @@ module ActionPolicy
       end
 
       class ScopeExtension < Extension
-        def resolve(context:, object:, arguments:, **_rest)
-          value = yield(object, arguments)
-          return value if value.nil?
+        def resolve(context:, arguments:, object: nil, objects: nil, **_rest)
+          if objects
+            # Under Execution::Next the yield returns the batch's resolved
+            # values, so scoping happens here — before finish_extensions
+            # runs ConnectionExtension and wraps arrays into connections
+            # (mirroring the legacy order).
+            values = yield(objects, arguments, nil)
+            values.each_with_index.map do |val, i|
+              next val if val.nil?
 
-          object.authorized_scope(value, **options)
+              type_instance(objects[i], context).authorized_scope(val, **options)
+            end
+          else
+            value = yield(object, arguments)
+            return value if value.nil?
+
+            object.authorized_scope(value, **options)
+          end
         end
       end
 

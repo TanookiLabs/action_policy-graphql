@@ -12,7 +12,9 @@ jobs:
     env:
       BUNDLE_JOBS: 4
       BUNDLE_RETRY: 3
+      BUNDLE_GEMFILE: ${{ matrix.gemfile }}
       CI: true
+      GRAPHQL_EXECUTION: ${{ matrix.graphql_execution }}
     strategy:
       fail-fast: false
       matrix:
@@ -29,6 +31,13 @@ jobs:
           gemfile: "gemfiles/action_policy/master.gemfile"
         - ruby: "2.7"
           gemfile: "Gemfile"
+        # Execution::Next engine (graphql-ruby >= 2.6)
+        - ruby: "3.3"
+          gemfile: "Gemfile"
+          graphql_execution: "next"
+        # Pre-Next graphql-ruby — proves the version gating
+        - ruby: "3.3"
+          gemfile: "gemfiles/graphql/2.5.gemfile"
     steps:
     - uses: actions/checkout@v4
     - uses: ruby/setup-ruby@v1

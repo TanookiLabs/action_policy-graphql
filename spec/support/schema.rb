@@ -99,6 +99,21 @@ end
 class BaseType < ::GraphQL::Schema::Object
   include ActionPolicy::GraphQL::Behaviour
 
+  # Test-support helper: declare a field resolved by a same-named instance
+  # method under BOTH engines. The legacy interpreter finds the instance
+  # method natively; Execution::Next needs an explicit `resolve_each:` that
+  # instantiates the type (so behaviour helpers like `current_user` work).
+  def self.instance_field(name, *args, **kwargs, &block)
+    if ActionPolicy::GraphQL.next_execution_supported?
+      each_method = :"__each_#{name}"
+      kwargs[:resolve_each] = each_method
+      define_singleton_method(each_method) do |object, context, **field_args|
+        new(object, context).public_send(name, **field_args)
+      end
+    end
+    field(name, *args, **kwargs, &block)
+  end
+
   def current_user
     context.fetch(:user, :user)
   end
@@ -122,9 +137,10 @@ end
 
 class PostType < BaseType
   field :title, String, null: false
-  field :secret_title, String, null: false, authorize_field: true
-  field :silent_secret_title, String, null: true, authorize_field: {raise: false}
-  field :another_secret_title, String, null: true, authorize_field: {to: :preview?, with: AnotherPostPolicy}
+  instance_field :secret_title, String, null: false, authorize_field: true
+  instance_field :silent_secret_title, String, null: true, authorize_field: {raise: false}
+  instance_field :another_secret_title, String, null: true, authorize_field: {to: :preview?, with: AnotherPostPolicy}
+  instance_field :visible_secret_title, String, null: true, authorize_field: {to: :show?, raise: false}
 
   expose_authorization_rules :edit?, :show?, prefix: "can_"
   expose_authorization_rules :destroy?, prefix: "can_i_", field_options: {camelize: false}
@@ -135,15 +151,25 @@ class PostType < BaseType
 
   alias_method :silent_secret_title, :secret_title
   alias_method :another_secret_title, :secret_title
+  alias_method :visible_secret_title, :secret_title
 end
 
 class PostConnectionWithTotalCountType < GraphQL::Types::Relay::BaseConnection
   edge_type(PostType.edge_type)
 
-  field :total_count, Integer, null: false
+  total_count_kwargs = if ActionPolicy::GraphQL.next_execution_supported?
+    {resolve_each: :__each_total_count}
+  else
+    {}
+  end
+  field :total_count, Integer, null: false, **total_count_kwargs
+
+  def self.__each_total_count(connection, _context, **)
+    connection.nodes.size
+  end
 
   def total_count
-    object.nodes.size
+    self.class.__each_total_count(object, context)
   end
 end
 
@@ -197,7 +223,7 @@ module Me
   class PostType < BaseType
     graphql_name "MyPostType"
 
-    field :title, String, null: false
+    instance_field :title, String, null: false
 
     expose_authorization_rules :show?, prefix: "can_"
 
@@ -207,9 +233,9 @@ module Me
   end
 
   class RootType < BaseType
-    field :bio, PostType, null: false, authorize: true
-    field :posts, [PostType], null: false, authorized_scope: true
-    field :all_posts, [PostType], null: false
+    instance_field :bio, PostType, null: false, authorize: true
+    instance_field :posts, [PostType], null: false, authorized_scope: true
+    instance_field :all_posts, [PostType], null: false
 
     expose_authorization_rules :create?, with: PostPolicy, field_name: :can_create_post
 
@@ -228,7 +254,9 @@ end
 class CreatePostMutation < BaseMutation
   argument :title, String, required: true
 
-  field :post, PostType, null: false
+  # `hash_key:` works on both engines; without it, Execution::Next
+  # direct-sends `post` to the payload Hash.
+  field :post, PostType, null: false, hash_key: :post
 
   def resolve(title:)
     {post: Post.new(title: title)}
@@ -246,7 +274,7 @@ class DeletePostMutation < BaseMutation
 
   argument :id, ID, required: true
 
-  field :deleted_id, String, null: false
+  field :deleted_id, String, null: false, hash_key: :deleted_id
 
   def resolve(id:)
     post = Schema.post
@@ -263,7 +291,7 @@ module Mutations
 
       argument :title, String, required: true
 
-      field :post, PostType, null: false
+      field :post, PostType, null: false, hash_key: :post
 
       def resolve(title:)
         authorize! Post, to: :create?
@@ -280,6 +308,8 @@ module Mutations
 end
 
 class Schema < GraphQL::Schema
+  use GraphQL::Execution::Next if ActionPolicy::GraphQL.next_execution_supported?
+
   class << self
     attr_accessor :posts, :post
   end
@@ -299,27 +329,27 @@ class Schema < GraphQL::Schema
       "Query"
     end
 
-    field :me, Me::RootType, null: false
+    instance_field :me, Me::RootType, null: false
 
-    field :post, PostType, null: false
-    field :authorized_post, AuthorizedPostType, null: true
-    field :authorized_namespaced_post, MyNamespace::PostType, null: true
+    instance_field :post, PostType, null: false
+    instance_field :authorized_post, AuthorizedPostType, null: true
+    instance_field :authorized_namespaced_post, MyNamespace::PostType, null: true
     field :resolved_post, resolver: PostResolver
-    field :auth_post, PostType, null: false, authorize: true
-    field :non_raising_post, PostType, null: true, authorize: {raise: false}
-    field :secret_post, PostType, null: true, preauthorize: {with: AnotherPostPolicy, to: :maybe_preview?}
-    field :another_post, PostType, null: false, authorize: {to: :preview?, with: AnotherPostPolicy}
+    instance_field :auth_post, PostType, null: false, authorize: true
+    instance_field :non_raising_post, PostType, null: true, authorize: {raise: false}
+    instance_field :secret_post, PostType, null: true, preauthorize: {with: AnotherPostPolicy, to: :maybe_preview?}
+    instance_field :another_post, PostType, null: false, authorize: {to: :preview?, with: AnotherPostPolicy}
 
-    field :posts, [PostType], null: false, authorized_scope: {type: :data, with: PostPolicy}
+    instance_field :posts, [PostType], null: false, authorized_scope: {type: :data, with: PostPolicy}
 
     # Test that shared options object is not mutated
     base_options = {with: PostPolicy, raise: true}
     field :all_posts_new, [PostType], null: false, preauthorize: base_options
-    field :all_posts, [PostType], null: false, preauthorize: base_options
+    instance_field :all_posts, [PostType], null: false, preauthorize: base_options
 
-    field :secret_posts, [PostType], null: false, preauthorize: {to: :view_secret_posts?, with: PostPolicy, raise: true}
-    field :connected_posts, PostType.connection_type, null: false, authorized_scope: true
-    field :another_connected_posts, PostConnectionWithTotalCountType, null: false, authorized_scope: true, connection: true
+    instance_field :secret_posts, [PostType], null: false, preauthorize: {to: :view_secret_posts?, with: PostPolicy, raise: true}
+    instance_field :connected_posts, PostType.connection_type, null: false, authorized_scope: true
+    instance_field :another_connected_posts, PostConnectionWithTotalCountType, null: false, authorized_scope: true, connection: true
 
     def me
       {}
