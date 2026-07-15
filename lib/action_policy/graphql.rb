@@ -3,8 +3,6 @@
 require "graphql"
 require "action_policy"
 
-require "action_policy/graphql/behaviour"
-
 module ActionPolicy
   module GraphQL
     class << self
@@ -73,3 +71,7 @@ module ActionPolicy
     self.default_authorization_field_prefix = "can_"
   end
 end
+
+# Required after the module above so type/field definitions can consult
+# ActionPolicy::GraphQL.next_execution_supported? at load time.
+require "action_policy/graphql/behaviour"

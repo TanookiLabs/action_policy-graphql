@@ -127,6 +127,35 @@ describe "#expose_authorization_rules", :aggregate_failures do
     end
   end
 
+  # One list, divergent per-object allowances — the shape the breadth-first
+  # Execution::Next engine resolves in a single step.
+  context "mixed per-object outcomes in one list" do
+    let(:query) do
+      %({
+          me {
+            allPosts {
+              canShow {
+                value
+                message
+              }
+            }
+          }
+        })
+    end
+
+    let(:field) { "me->allPosts" }
+
+    before do
+      allow(Me).to receive(:posts) { [Post.new("story of my life"), Post.new("not mine")] }
+    end
+
+    specify do
+      expect(data.map { |p| p.fetch("canShow").fetch("value") }).to eq([true, false])
+      expect(data.first.fetch("canShow").fetch("message")).to be_nil
+      expect(data.last.fetch("canShow").fetch("message")).to eq "Cannot show post"
+    end
+  end
+
   context "with field_name" do
     let(:query) do
       %({

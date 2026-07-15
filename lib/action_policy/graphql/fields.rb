@@ -30,9 +30,26 @@ module ActionPolicy
           rules.each do |rule|
             gql_field_name = field_name || "#{prefix}#{rule.to_s.delete("?")}"
 
+            # Dual-path resolution: the legacy interpreter uses the instance
+            # method below; Execution::Next (graphql-ruby >= 2.6) resolves
+            # via the class-side `resolve_each:`, instantiating the type so
+            # per-type overrides (current_user, memoization, namespaces)
+            # apply on both engines. The method name is prefixed so a rule
+            # can never define a class method that shadows a built-in
+            # (e.g. `self.name`).
+            next_kwargs = {}
+            if ActionPolicy::GraphQL.next_execution_supported?
+              each_method = :"__resolve_#{gql_field_name}"
+              next_kwargs[:resolve_each] = each_method
+              define_singleton_method(each_method) do |object, context, **|
+                new(object, context).public_send(gql_field_name)
+              end
+            end
+
             field gql_field_name,
               ActionPolicy::GraphQL::Types::AuthorizationResult,
               null: false,
+              **next_kwargs,
               **field_options
 
             define_method(gql_field_name) do
